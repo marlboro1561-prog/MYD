@@ -14,6 +14,12 @@
 from .yut import YutGame
 from .chosung import ChosungGame
 from .matgo import MatgoGame
+from .omok import OmokGame
+from .alkkagi import AlkkagiGame
+from .chess import ChessGame
+from .wordchain import WordchainGame
+from .ladder import LadderGame
+from .bingo import BingoGame
 
 GAMES = {
     "yut": {
@@ -78,36 +84,94 @@ GAMES = {
         "default_options": {},
         "options": [],
     },
-    # ---- Wave 2 예정 (곧 오픈) ----
+    # ---- Wave 2 ----
     "omok": {
         "id": "omok", "name": "오목", "emoji": "⚫", "min_players": 2, "max_players": 2,
-        "description": "15×15 판에서 다섯 알을 먼저 이어 보세요", "long_description": "",
-        "ready": False, "engine_cls": None, "default_options": {}, "options": [],
+        "description": "15×15 판 · 가로·세로·대각선 5개를 먼저! 렌주 삼삼 금지 옵션",
+        "long_description": "흑이 먼저 두고 번갈아 놓아요. 다섯 개를 먼저 이으면 승리! "
+                            "렌주 룰을 켜면 흑의 삼삼(3-3)·사사(4-4)·장목이 금지돼요. "
+                            "모바일 오터치를 막는 확인 링으로 놓습니다.",
+        "ready": True, "engine_cls": OmokGame,
+        "default_options": {"renju": False},
+        "options": [
+            {"key": "renju", "label": "규칙", "type": "choice", "default": False, "choices": [
+                {"value": False, "label": "일반 오목"},
+                {"value": True, "label": "렌주(흑 3-3 금지)"},
+            ]},
+        ],
     },
     "chess": {
         "id": "chess", "name": "체스", "emoji": "♞", "min_players": 2, "max_players": 2,
-        "description": "킹을 잡아라! 정통 체스 대전", "long_description": "",
-        "ready": False, "engine_cls": None, "default_options": {}, "options": [],
+        "description": "정통 체스 8×8 · 캐슬링·앙파상·승격·체크메이트",
+        "long_description": "백이 먼저 둡니다. 합법 수 칸을 점으로 보여 주고, 체크·체크메이트를 알려 줘요. "
+                            "폰이 끝 줄에 닿으면 퀸·룩·비숍·나이트로 승격!",
+        "ready": True, "engine_cls": ChessGame, "default_options": {}, "options": [],
     },
     "wordchain": {
         "id": "wordchain", "name": "끝말잇기", "emoji": "🔗", "min_players": 2, "max_players": 8,
-        "description": "앞사람의 마지막 글자로 이어 말해요", "long_description": "",
-        "ready": False, "engine_cls": None, "default_options": {}, "options": [],
+        "description": "두음법칙 OK · 제한 시간 안에 이어 말해요 · 하트 3개",
+        "long_description": "앞 단어의 마지막 글자로 시작하는 단어를 말해요. 녀→여, 력→역 같은 두음법칙을 인정하고 "
+                            "같은 단어는 두 번 쓸 수 없어요. 시간 안에 못 말하면 하트 1개 감소, 마지막까지 남은 사람이 승리!",
+        "ready": True, "engine_cls": WordchainGame,
+        "default_options": {"time_limit": 20, "lives": 3},
+        "options": [
+            {"key": "time_limit", "label": "제한 시간", "type": "choice", "default": 20, "choices": [
+                {"value": 15, "label": "15초"},
+                {"value": 20, "label": "20초"},
+                {"value": 30, "label": "30초"},
+            ]},
+            {"key": "lives", "label": "하트", "type": "choice", "default": 3, "choices": [
+                {"value": 2, "label": "2개"},
+                {"value": 3, "label": "3개"},
+                {"value": 4, "label": "4개"},
+            ]},
+        ],
     },
     "alkkagi": {
         "id": "alkkagi", "name": "알까기", "emoji": "🥚", "min_players": 2, "max_players": 2,
-        "description": "손가락으로 알을 튕겨 상대 알을 판 밖으로!", "long_description": "",
-        "ready": False, "engine_cls": None, "default_options": {}, "options": [],
+        "description": "손가락으로 알을 튕겨 상대 알을 판 밖으로! 서버 물리 시뮬레이션",
+        "long_description": "내 돌을 잡아당겨 놓으면 그 반대 방향으로 튕겨 나가요. 돌끼리 부딪혀 상대 돌을 "
+                            "판 밖으로 떨어뜨리면 KO! 상대 돌을 모두 떨어뜨리면 승리예요.",
+        "ready": True, "engine_cls": AlkkagiGame,
+        "default_options": {"stones": 6},
+        "options": [
+            {"key": "stones", "label": "돌 수", "type": "choice", "default": 6, "choices": [
+                {"value": 5, "label": "5개"},
+                {"value": 6, "label": "6개"},
+                {"value": 7, "label": "7개"},
+            ]},
+        ],
     },
     "ladder": {
-        "id": "ladder", "name": "사다리타기", "emoji": "🪜", "min_players": 2, "max_players": 8,
-        "description": "이름과 결과를 적고 사다리를 타요", "long_description": "",
-        "ready": False, "engine_cls": None, "default_options": {}, "options": [],
+        "id": "ladder", "name": "사다리타기", "emoji": "🪜", "min_players": 2, "max_players": 10,
+        "description": "이름과 결과를 적고 사다리를 타요 · 공정한 가로줄",
+        "long_description": "방장이 결과 칸(「커피 쏘기」「설거지」「면제」「용돈!」)을 자유롭게 고치고, "
+                            "각자 자기 이름을 눌러 사다리를 타면 결과가 공개돼요.",
+        "ready": True, "engine_cls": LadderGame,
+        "default_options": {"rows": 10},
+        "options": [
+            {"key": "rows", "label": "사다리 높이", "type": "choice", "default": 10, "choices": [
+                {"value": 8, "label": "짧게 8줄"},
+                {"value": 10, "label": "보통 10줄"},
+                {"value": 12, "label": "높게 12줄"},
+                {"value": 14, "label": "아주 높게 14줄"},
+            ]},
+        ],
     },
     "bingo": {
         "id": "bingo", "name": "빙고", "emoji": "🎯", "min_players": 2, "max_players": 8,
-        "description": "숫자를 부르고 줄을 먼저 완성!", "long_description": "",
-        "ready": False, "engine_cls": None, "default_options": {}, "options": [],
+        "description": "1~25 숫자 빙고 · 가로·세로·대각선 줄을 먼저!",
+        "long_description": "각자 다른 5×5 숫자 판을 받아요. 차례대로 숫자를 부르면 모두의 판에서 자동으로 체크! "
+                            "목표 줄(기본 3줄)을 먼저 완성하면 승리예요.",
+        "ready": True, "engine_cls": BingoGame,
+        "default_options": {"lines": 3},
+        "options": [
+            {"key": "lines", "label": "목표 줄", "type": "choice", "default": 3, "choices": [
+                {"value": 3, "label": "3줄"},
+                {"value": 4, "label": "4줄"},
+                {"value": 5, "label": "5줄"},
+            ]},
+        ],
     },
 }
 

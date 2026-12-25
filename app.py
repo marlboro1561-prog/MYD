@@ -28,7 +28,7 @@ app.config["JSON_AS_ASCII"] = False
 
 IDLE_TIMEOUT = 6 * 3600          # 6시간 동안 아무도 안 들어오면 방 정리
 ONLINE_WINDOW = 25               # 이 시간 안에 상태를 읽었으면 '접속 중'
-MAX_ROOM_PLAYERS = 8
+MAX_ROOM_PLAYERS = 10
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # 헷갈리는 I, L, O, 0, 1 제외
 HEARTBEAT_SECONDS = 15
 STREAM_MAX_SECONDS = 600
@@ -363,10 +363,10 @@ def api_action(code):
         room, pid, e = auth_locked(code, data.get("token"))
         if e:
             return e
-        action = data.get("action")
+        action = data.get("action") or data.get("type")   # Wave 2 클라이언트는 {type:'flick', …} 도 허용
         if not isinstance(action, str):
             return err("action 이 필요해요.")
-        payload = {k: v for k, v in data.items() if k not in ("token", "action")}
+        payload = {k: v for k, v in data.items() if k not in ("token", "action", "type")}
 
         if action == "send_emoji":
             emoji = str(payload.get("emoji", ""))[:4]
@@ -469,6 +469,10 @@ def api_stream(code):
                         last = room2.version
                     else:
                         wait = max(0.2, HEARTBEAT_SECONDS - (time.time() - last_ping))
+                        eng = room2.engine
+                        ti = getattr(eng, "tick_interval", None) if eng is not None else None
+                        if ti:
+                            wait = min(wait, float(ti))
                         COND.wait(timeout=wait)
                 if payload is not None:
                     yield "event: state\ndata: " + json.dumps(payload, ensure_ascii=False) + "\n\n"

@@ -297,6 +297,11 @@ const App = {
     selResult: 0,
     selCard: null, shake: false,
     guessText: '',
+    omokSel: null,
+    chessSel: null, chessPromo: null,
+    alkDrag: null, alkSeen: 0, alkAnim: null,
+    wcText: '', wcDeadline: 0, wcTimeoutAsked: false,
+    ladderDraft: null,
   },
 };
 
@@ -388,6 +393,29 @@ function normalizeUi() {
       const card = hand.find((c) => c.id === ui.selCard);
       if (!card || !(s.can_shake || []).includes(card.month)) ui.shake = false;
     }
+  } else if (s.game === 'omok') {
+    if (!s.can_place) { ui.omokSel = null; return; }
+    if (ui.omokSel) {
+      const sel = ui.omokSel;
+      const board = s.board || [];
+      const row = board[sel.r];
+      if (!row || row[sel.c] !== 0) ui.omokSel = null;
+    }
+  } else if (s.game === 'chess') {
+    if (!s.turn || !s.turn.is_you) { ui.chessSel = null; ui.chessPromo = null; return; }
+    if (ui.chessSel) {
+      const from = ui.chessSel;
+      const has = (s.legal_moves || []).some((m) => m.from[0] === from[0] && m.from[1] === from[1]);
+      if (!has) { ui.chessSel = null; ui.chessPromo = null; }
+    }
+  } else if (s.game === 'alkkagi') {
+    if (!s.can_flick) ui.alkDrag = null;
+  } else if (s.game === 'wordchain') {
+    const left = s.turn && typeof s.turn.time_left === 'number' ? s.turn.time_left : 0;
+    ui.wcDeadline = Date.now() + left * 1000;
+    ui.wcTimeoutAsked = false;
+  } else if (s.game === 'ladder') {
+    if (!s.can_edit) ui.ladderDraft = null;
   }
 }
 
@@ -398,11 +426,21 @@ function onServerState(d) {
   App.state = d;
   if (d.catalog && d.catalog.length) App.catalog = d.catalog;
   if (d.you && d.you.name) Store.set('fgh:name', d.you.name);
+  if (prev && prev.code === d.code && prev.game !== d.game) {
+    App.ui.alkSeen = 0; App.ui.alkAnim = null;
+  }
+  if (prev && prev.code === d.code && prev.state && d.state && d.state.game === 'alkkagi') {
+    const pf = prev.state.last_flick;
+    const nf = d.state.last_flick;
+    if (!nf || (pf && nf.seq < pf.seq)) { App.ui.alkSeen = 0; App.ui.alkAnim = null; }
+  }
 
   const inGame = d.status === 'playing' && d.state && !d.state.error;
   const nextView = inGame ? 'game' : 'lobby';
   if (App.view !== nextView) {
     App.ui.selCard = null; App.ui.shake = false; App.ui.selResult = 0;
+    App.ui.omokSel = null; App.ui.chessSel = null; App.ui.chessPromo = null;
+    App.ui.alkDrag = null; App.ui.ladderDraft = null;
   }
   App.view = nextView;
 
@@ -480,6 +518,12 @@ const GameSounds = {
     if (next.game === 'yut') return this.yut(prev, next);
     if (next.game === 'chosung') return this.chosung(prev, next);
     if (next.game === 'matgo') return this.matgo(prev, next);
+    if (next.game === 'omok') return this.omok(prev, next);
+    if (next.game === 'alkkagi') return this.alkkagi(prev, next);
+    if (next.game === 'chess') return this.chess(prev, next);
+    if (next.game === 'wordchain') return this.wordchain(prev, next);
+    if (next.game === 'ladder') return this.ladder(prev, next);
+    if (next.game === 'bingo') return this.bingo(prev, next);
   },
 
   yut(prev, next) {
@@ -568,7 +612,125 @@ const GameSounds = {
       }
     }
   },
+
+  omok(prev, next) {
+    const pm = prev.last_move;
+    const nm = next.last_move;
+    if (nm && (!pm || pm.seq !== nm.seq)) {
+      SoundManager.sfx.woodClack();
+      if (nm.win) SoundManager.sfx.ding();
+    }
+    if (!prev.finished && next.finished) {
+      if (next.draw) { SoundManager.sfx.buzz(); toast('판이 가득 찼어요 — 무승부!', 'big'); }
+      else { SoundManager.voice('win'); SoundManager.sfx.fanfare(); confetti(60); }
+    }
+  },
+
+  alkkagi(prev, next) {
+    const pf = prev.last_flick;
+    const nf = next.last_flick;
+    if (nf && (!pf || pf.seq !== nf.seq)) {
+      SoundManager.sfx.whoosh();
+    }
+    if (!prev.finished && next.finished) {
+      if (next.draw) { SoundManager.sfx.buzz(); toast('양쪽 돌이 함께 나갔어요 — 무승부!', 'big'); }
+      else { SoundManager.voice('win'); SoundManager.sfx.fanfare(); confetti(60); }
+    }
+  },
+
+  chess(prev, next) {
+    const pm = prev.last_move;
+    const nm = next.last_move;
+    if (nm && (!pm || pm.seq !== nm.seq)) {
+      if (nm.capture) SoundManager.sfx.woodClack();
+      else SoundManager.sfx.cardSlap();
+      if (nm.check && !nm.mate) {
+        SoundManager.sfx.ding();
+        toast(nm.promotion ? '승격! 체크! ⚔️' : '체크! ⚔️', 'big');
+      } else if (nm.promotion && !nm.mate) {
+        SoundManager.sfx.pop();
+        toast('승격! ' + nm.san, 'big');
+      }
+    }
+    if (!prev.finished && next.finished) {
+      if (next.draw) { SoundManager.sfx.buzz(); toast('무승부 — ' + chessReasonLabel(next.reason), 'big'); }
+      else { SoundManager.voice('win'); SoundManager.sfx.fanfare(); confetti(60); }
+    }
+  },
+
+  wordchain(prev, next) {
+    const before = (prev.chain || []).length ? prev.chain[prev.chain.length - 1].seq : 0;
+    const fresh = (next.chain || []).filter((c) => c.seq > before);
+    fresh.forEach((c) => {
+      SoundManager.sfx.ding();
+      if (c.is_you) SoundManager.sfx.pop();
+    });
+    const prevLogs = new Set((prev.log || []).map((l) => l.seq));
+    let timedOut = false;
+    (next.log || []).filter((l) => !prevLogs.has(l.seq)).forEach((l) => {
+      if (l.text.indexOf('시간 초과') >= 0) timedOut = true;
+    });
+    if (timedOut) {
+      SoundManager.sfx.buzz();
+      if (prev.turn && prev.turn.is_you) SoundManager.voice('quiz_wrong');
+      toast('⏰ 시간 초과!', 'big bad');
+    }
+    if (!prev.finished && next.finished) {
+      SoundManager.voice('win');
+      SoundManager.sfx.fanfare();
+      confetti(60);
+    }
+  },
+
+  ladder(prev, next) {
+    const prevRev = {};
+    (prev.players || []).forEach((p) => { if (p.revealed) prevRev[p.id] = true; });
+    const newly = (next.players || []).filter((p) => p.revealed && !prevRev[p.id]);
+    if (newly.length) {
+      SoundManager.sfx.whoosh();
+      SoundManager.sfx.ding();
+      const mine = newly.find((p) => p.is_you);
+      if (mine) toast('내 결과: ' + mine.result, 'big');
+    }
+    if (!prev.finished && next.finished) {
+      SoundManager.sfx.fanfare();
+      confetti(40);
+      toast('모두 결과를 확인했어요! 🎉', 'big');
+    }
+  },
+
+  bingo(prev, next) {
+    const pl = prev.last_called;
+    const nl = next.last_called;
+    if (nl && (!pl || pl.seq !== nl.seq)) {
+      SoundManager.sfx.pop();
+    }
+    (next.players || []).forEach((p) => {
+      const old = (prev.players || []).find((q) => q.id === p.id);
+      if (old && p.lines > old.lines) {
+        if (p.is_you) SoundManager.voice('quiz_correct');
+        SoundManager.sfx.ding();
+        toast(p.name + ' ' + p.lines + '줄 빙고! 🎯', 'big');
+      }
+    });
+    if (!prev.finished && next.finished) {
+      SoundManager.voice('win');
+      SoundManager.sfx.fanfare();
+      confetti(60);
+    }
+  },
 };
+
+function chessReasonLabel(reason) {
+  if (reason === 'checkmate') return '체크메이트';
+  if (reason === 'stalemate') return '스테일메이트';
+  if (reason === 'fifty') return '50수 규칙';
+  if (reason === 'material') return '기물 부족';
+  if (reason === 'repetition') return '3회 반복';
+  if (reason === 'resign') return '기권';
+  if (reason === 'draw') return '무승부';
+  return '게임 종료';
+}
 
 /* ==========================================================================
    화투 카드 SVG (48장 전부 코드로 그림)
@@ -1055,6 +1217,12 @@ function viewGame() {
   if (gs.game === 'yut') return viewYut(gs, st);
   if (gs.game === 'chosung') return viewChosung(gs, st);
   if (gs.game === 'matgo') return viewMatgo(gs, st);
+  if (gs.game === 'omok') return viewOmok(gs, st);
+  if (gs.game === 'alkkagi') return viewAlkkagi(gs, st);
+  if (gs.game === 'chess') return viewChess(gs, st);
+  if (gs.game === 'wordchain') return viewWordchain(gs, st);
+  if (gs.game === 'ladder') return viewLadder(gs, st);
+  if (gs.game === 'bingo') return viewBingo(gs, st);
   return `${gameTopbar(gs)}<div class="card">이 게임 화면은 아직 준비 중이에요.</div>`;
 }
 
@@ -1429,6 +1597,558 @@ function viewMatgo(gs, st) {
 }
 
 /* ==========================================================================
+   오목 화면
+   ========================================================================== */
+function omokBoardSVG(gs) {
+  const N = gs.size || 15;
+  const V = 600;
+  const pad = 30;
+  const gap = (V - pad * 2) / (N - 1);
+  const X = (c) => (pad + c * gap).toFixed(1);
+  const Y = (r) => (pad + r * gap).toFixed(1);
+  const R = (gap * 0.43).toFixed(1);
+  let s = `<svg class="omok-board" viewBox="0 0 ${V} ${V}" role="img" aria-label="오목 판">`;
+  s += `<rect class="omok-wood" x="0" y="0" width="${V}" height="${V}" rx="18"/>`;
+  for (let i = 0; i < N; i++) {
+    s += `<line class="omok-line" x1="${X(0)}" y1="${Y(i)}" x2="${X(N - 1)}" y2="${Y(i)}"/>`;
+    s += `<line class="omok-line" x1="${X(i)}" y1="${Y(0)}" x2="${X(i)}" y2="${Y(N - 1)}"/>`;
+  }
+  [[3, 3], [3, 11], [11, 3], [11, 11], [7, 7]].forEach(([r, c]) => {
+    s += `<circle class="omok-star" cx="${X(c)}" cy="${Y(r)}" r="4.5"/>`;
+  });
+  const winSet = {};
+  (gs.win_line || []).forEach(([r, c]) => { winSet[r + ',' + c] = true; });
+  for (let r = 0; r < N; r++) {
+    for (let c = 0; c < N; c++) {
+      const v = gs.board[r][c];
+      if (!v) continue;
+      const win = winSet[r + ',' + c] ? 'win' : '';
+      s += `<circle class="omok-stone ${v === 1 ? 'black' : 'white'} ${win}" cx="${X(c)}" cy="${Y(r)}" r="${R}"/>`;
+    }
+  }
+  if (gs.last_move) {
+    const lm = gs.last_move;
+    s += `<circle class="omok-last-mark ${lm.color === 'black' ? 'on-black' : 'on-white'}" cx="${X(lm.col)}" cy="${Y(lm.row)}" r="4"/>`;
+  }
+  const sel = App.ui.omokSel;
+  if (sel && gs.can_place && gs.board[sel.r] && gs.board[sel.r][sel.c] === 0) {
+    s += `<circle class="omok-ghost ${gs.your_color === 'black' ? 'black' : 'white'}" cx="${X(sel.c)}" cy="${Y(sel.r)}" r="${R}"/>`;
+    s += `<circle class="omok-confirm-ring" cx="${X(sel.c)}" cy="${Y(sel.r)}" r="${(gap * 0.5).toFixed(1)}"/>`;
+  }
+  if (gs.can_place && !gs.finished) {
+    for (let r = 0; r < N; r++) {
+      for (let c = 0; c < N; c++) {
+        if (gs.board[r][c] !== 0) continue;
+        const x0 = pad + (c - 0.5) * gap;
+        const y0 = pad + (r - 0.5) * gap;
+        s += `<rect class="omok-hit" data-act="omok-cell" data-r="${r}" data-c="${c}" x="${x0.toFixed(1)}" y="${y0.toFixed(1)}" width="${gap.toFixed(1)}" height="${gap.toFixed(1)}" fill="transparent"/>`;
+      }
+    }
+  }
+  s += `</svg>`;
+  return s;
+}
+
+function viewOmok(gs, st) {
+  const ui = App.ui;
+  const isMyTurn = gs.turn.is_you && !gs.finished;
+  const colorLabel = (c) => (c === 'black' ? '흑(검은돌)' : '백(흰돌)');
+  const turnChip = `<div class="turn-banner ${isMyTurn ? 'mine' : ''}">
+      <span class="stone-dot ${gs.turn.color}"></span>
+      ${isMyTurn ? '내 차례! ' + colorLabel(gs.your_color) + '을 놓아요' : esc(gs.turn.name) + ' 차례 (' + colorLabel(gs.turn.color) + ')'}
+    </div>`;
+  const players = gs.players.map((p) => `<span class="player-chip ${p.is_you ? 'you' : ''} ${p.is_turn ? 'turn' : ''}">
+      <span class="stone-dot ${p.color}"></span>${esc(p.name)}${p.is_you ? ' (나)' : ''} · ${p.stones}알</span>`).join('');
+  const sel = ui.omokSel;
+  let confirmBar = '';
+  if (sel && gs.can_place) {
+    confirmBar = `<div class="action-bar">
+      <div class="ab-title">이 자리에 놓을까요? (${sel.r + 1}행 ${sel.c + 1}열)</div>
+      <div class="ab-buttons">
+        <button class="btn btn-primary grow" data-act="omok-confirm">여기에 놓기 ⚫</button>
+        <button class="btn btn-ghost" data-act="omok-cancel">취소</button>
+      </div></div>`;
+  }
+  let modal = '';
+  if (gs.finished) {
+    const iWin = gs.winner && gs.players.some((p) => p.is_you && p.id === gs.winner);
+    modal = `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">${gs.draw ? '🤝' : (iWin ? '🏆' : '⚫')}</div>
+      <h2>${gs.draw ? '무승부!' : (iWin ? '내가 이겼다!' : esc(gs.winner_name) + ' 승리!')}</h2>
+      <p class="sub">${gs.draw ? '판이 가득 찼어요.' : '다섯 알을 이었어요!'}</p>
+      <div class="row" style="margin-top:14px; justify-content:center">
+        ${st.you.is_host ? '<button class="btn btn-primary btn-lg grow" data-act="restart">다시 하기 🔁</button>' : ''}
+        ${st.you.is_host ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+      </div>
+      ${st.you.is_host ? '' : '<p class="muted">방장이 다시 시작할 수 있어요.</p>'}
+    </div></div>`;
+  }
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen omok">
+    ${turnChip}
+    <div class="player-strip">${players}</div>
+    <div class="board-wrap">${omokBoardSVG(gs)}</div>
+    ${confirmBar}
+    ${isMyTurn && !sel ? '<div class="turn-notice you">빈 자리를 누르면 확인 링이 생겨요. 한 번 더 누르거나 “여기에 놓기”를 누르면 놓여요!</div>' : ''}
+    ${!isMyTurn && !gs.finished ? `<div class="turn-notice">${esc(gs.turn.name)}님이 고르는 중…</div>` : ''}
+    ${logFeed(gs.log, 5)}
+    ${modal}
+  </section>`;
+}
+
+/* ==========================================================================
+   알까기 화면
+   ========================================================================== */
+function alkBoardW() {
+  const gs = App.state && App.state.state;
+  return (gs && gs.board && gs.board.w) || 1000;
+}
+
+function alkFramePositions(gs) {
+  const a = App.ui.alkAnim;
+  if (!a || !gs || !gs.last_flick || a.seq !== gs.last_flick.seq) return null;
+  const frames = a.frames || [];
+  if (!frames.length) return null;
+  const t = Math.max(0, (Date.now() - a.t0) / 1000);
+  const raw = t * (a.fps || 30);
+  const i = Math.floor(raw);
+  if (i >= frames.length - 1) return frames[frames.length - 1];
+  const f0 = frames[i];
+  const f1 = frames[i + 1];
+  const frac = raw - i;
+  return f0.map((p, k) => {
+    if (!p) return null;
+    if (!f1[k]) return p;
+    return [p[0] + (f1[k][0] - p[0]) * frac, p[1] + (f1[k][1] - p[1]) * frac];
+  });
+}
+
+function alkkagiBoardSVG(gs) {
+  const W = (gs.board && gs.board.w) || 1000;
+  const R = (gs.board && gs.board.r) || 34;
+  const pos = alkFramePositions(gs);
+  let s = `<svg class="alk-board" viewBox="0 0 ${W} ${W}" role="img" aria-label="알까기 판">`;
+  s += `<rect class="alk-wood" x="0" y="0" width="${W}" height="${W}" rx="26"/>`;
+  for (let i = 1; i < 19; i++) {
+    const p = (i * W / 19).toFixed(1);
+    s += `<line class="alk-grid" x1="${p}" y1="40" x2="${p}" y2="${W - 40}"/>`;
+    s += `<line class="alk-grid" x1="40" y1="${p}" x2="${W - 40}" y2="${p}"/>`;
+  }
+  s += `<rect class="alk-edge" x="6" y="6" width="${W - 12}" height="${W - 12}" rx="20"/>`;
+  gs.stones.forEach((stn, idx) => {
+    const p = pos ? pos[idx] : [stn.x, stn.y];
+    const alive = pos ? !!p : stn.alive;
+    if (!alive || !p) return;
+    const mine = stn.owner === gs.your_index && gs.can_flick && !gs.finished;
+    const cls = `alk-stone ${stn.owner === 0 ? 'black' : 'white'} ${mine ? 'can-flick' : ''}`;
+    s += `<circle class="${cls}" data-alk-id="${stn.id}" data-alk-stone="${mine ? stn.id : ''}" cx="${Number(p[0]).toFixed(1)}" cy="${Number(p[1]).toFixed(1)}" r="${R}"/>`;
+  });
+  s += `<g id="alk-aim" class="alk-aim" style="display:none">` +
+    `<line id="alk-pull-line" class="alk-pull-line" x1="0" y1="0" x2="0" y2="0"/>` +
+    `<line id="alk-aim-line" class="alk-aim-line" x1="0" y1="0" x2="0" y2="0"/>` +
+    `<circle id="alk-aim-tip" class="alk-aim-tip" cx="0" cy="0" r="12"/>` +
+    `<circle id="alk-pull-ring" class="alk-pull-ring" cx="0" cy="0" r="18"/>` +
+    `</g>`;
+  s += `</svg>`;
+  return s;
+}
+
+function viewAlkkagi(gs, st) {
+  const isMyTurn = gs.turn.is_you && !gs.finished;
+  const turnChip = `<div class="turn-banner ${isMyTurn ? 'mine' : ''}">
+      <span class="stone-dot ${gs.turn.index === 0 ? 'black' : 'white'}"></span>
+      ${isMyTurn ? '내 차례! 내 돌을 잡아당겨 튕겨요' : esc(gs.turn.name) + ' 차례'}
+    </div>`;
+  const players = gs.players.map((p) => `<span class="player-chip ${p.is_you ? 'you' : ''} ${p.is_turn ? 'turn' : ''}">
+      <span class="stone-dot ${p.color}"></span>${esc(p.name)}${p.is_you ? ' (나)' : ''} · 🥚 ${p.stones_left}</span>`).join('');
+  let modal = '';
+  if (gs.finished) {
+    const iWin = gs.winner && gs.players.some((p) => p.is_you && p.id === gs.winner);
+    modal = `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">${gs.draw ? '🤝' : (iWin ? '🏆' : '🥚')}</div>
+      <h2>${gs.draw ? '무승부!' : (iWin ? '내가 이겼다!' : esc(gs.winner_name) + ' 승리!')}</h2>
+      <p class="sub">${gs.draw ? '양쪽 마지막 돌이 함께 나갔어요.' : '상대 돌을 모두 판 밖으로 떨어뜨렸어요!'}</p>
+      <div class="row" style="margin-top:14px; justify-content:center">
+        ${st.you.is_host ? '<button class="btn btn-primary btn-lg grow" data-act="restart">다시 하기 🔁</button>' : ''}
+        ${st.you.is_host ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+      </div>
+      ${st.you.is_host ? '' : '<p class="muted">방장이 다시 시작할 수 있어요.</p>'}
+    </div></div>`;
+  }
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen alkkagi">
+    ${turnChip}
+    <div class="player-strip">${players}</div>
+    <div class="board-wrap">${alkkagiBoardSVG(gs)}</div>
+    <div class="alk-power"><div id="alk-power-fill" class="alk-power-fill"></div></div>
+    ${isMyTurn ? '<div class="turn-notice you">내 돌을 손가락으로 잡아당겼다 놓으면 반대쪽으로 튕겨요! 세게 당길수록 강해요.</div>'
+      : (!gs.finished ? `<div class="turn-notice">${esc(gs.turn.name)}님이 조준하는 중…</div>` : '')}
+    ${logFeed(gs.log, 5)}
+    ${modal}
+  </section>`;
+}
+
+/* ==========================================================================
+   체스 화면
+   ========================================================================== */
+const CHESS_GLYPH = { K: '♚', Q: '♛', R: '♜', B: '♝', N: '♞', P: '♟' };
+const CHESS_FILES = 'abcdefgh';
+
+function chessPieceHTML(piece) {
+  if (!piece) return '';
+  return `<span class="chess-piece ${piece[0] === 'w' ? 'white' : 'black'}">${CHESS_GLYPH[piece[1]] || ''}</span>`;
+}
+
+function chessCapRow(list, cls, label) {
+  const items = (list || []).map((t) => `<span class="chess-cap-p ${cls}">${CHESS_GLYPH[t] || ''}</span>`).join('');
+  return `<div class="chess-cap"><span class="cc-label">${label}</span>${items || '<span class="muted">없음</span>'}</div>`;
+}
+
+function viewChess(gs, st) {
+  const ui = App.ui;
+  const isMyTurn = gs.turn.is_you && !gs.finished;
+  const flip = gs.your_color === 'b';
+  const sel = ui.chessSel;
+  const promo = ui.chessPromo;
+  const moves = isMyTurn ? (gs.legal_moves || []) : [];
+  const dests = {};
+  if (sel) {
+    moves.forEach((m) => {
+      if (m.from[0] !== sel[0] || m.from[1] !== sel[1]) return;
+      const key = m.to[0] + ',' + m.to[1];
+      if (!dests[key]) dests[key] = { capture: m.capture, promotion: m.promotion };
+    });
+  }
+  const rows = flip ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+  const cols = flip ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
+  let cells = '';
+  rows.forEach((r) => {
+    cols.forEach((c) => {
+      const piece = gs.board[r][c];
+      const light = (r + c) % 2 === 0;
+      const key = r + ',' + c;
+      const isSel = sel && sel[0] === r && sel[1] === c;
+      const lm = gs.last_move;
+      const isLast = lm && ((lm.from[0] === r && lm.from[1] === c) || (lm.to[0] === r && lm.to[1] === c));
+      const isCheck = gs.check_square && gs.check_square[0] === r && gs.check_square[1] === c;
+      const dest = dests[key];
+      const cls = ['chess-sq', light ? 'light' : 'dark', isSel ? 'sel' : '', isLast ? 'last' : '', isCheck ? 'check' : '', dest ? 'dest' : ''].join(' ');
+      cells += `<button class="${cls}" data-act="chess-cell" data-r="${r}" data-c="${c}" ${isMyTurn ? '' : 'disabled'} aria-label="${CHESS_FILES[c]}${8 - r}">`;
+      cells += chessPieceHTML(piece);
+      if (dest) cells += `<span class="chess-dest ${dest.capture ? 'cap' : ''} ${dest.promotion ? 'promo' : ''}"></span>`;
+      cells += `</button>`;
+    });
+  });
+  const turnChip = `<div class="turn-banner ${isMyTurn ? 'mine' : ''}">
+      <span class="stone-dot ${gs.turn.color === 'w' ? 'white' : 'black'}"></span>
+      ${isMyTurn ? (gs.in_check ? '내 차례 — 체크! 킹을 지켜요' : '내 차례! 움직일 말을 고르세요')
+        : esc(gs.turn.name) + ' 차례' + (gs.in_check ? ' — 체크!' : '')}
+    </div>`;
+  let promoBar = '';
+  if (promo && isMyTurn) {
+    promoBar = `<div class="action-bar">
+      <div class="ab-title">어떤 기물로 승격할까요?</div>
+      <div class="ab-buttons">
+        ${[['Q', '♛ 퀸'], ['R', '♜ 룩'], ['B', '♝ 비숍'], ['N', '♞ 나이트']].map(([k, lab]) =>
+          `<button class="btn btn-primary grow" data-act="chess-promo" data-promo="${k}">${lab}</button>`).join('')}
+        <button class="btn btn-ghost" data-act="chess-promo-cancel">취소</button>
+      </div></div>`;
+  }
+  const hist = (gs.history || []).slice(-10);
+  let histStart = (gs.history || []).length - hist.length;
+  const histHTML = hist.length ? `<div class="chess-history">${hist.map((h, i) => {
+    const num = Math.floor((histStart + i) / 2) + 1;
+    const white = (histStart + i) % 2 === 0;
+    return `<span class="chess-san ${white ? 'w' : 'b'} ${h.check ? 'chk' : ''}">${white ? num + '.' : ''}${esc(h.san)}</span>`;
+  }).join('')}</div>` : '';
+  let modal = '';
+  if (gs.finished) {
+    const iWin = gs.winner && gs.players.some((p) => p.is_you && p.id === gs.winner);
+    modal = `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">${gs.draw ? '🤝' : (iWin ? '🏆' : '♞')}</div>
+      <h2>${gs.draw ? '무승부!' : (iWin ? '내가 이겼다!' : esc(gs.winner_name) + ' 승리!')}</h2>
+      <p class="sub">${esc(chessReasonLabel(gs.reason))}</p>
+      <div class="row" style="margin-top:14px; justify-content:center">
+        ${st.you.is_host ? '<button class="btn btn-primary btn-lg grow" data-act="restart">다시 하기 🔁</button>' : ''}
+        ${st.you.is_host ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+      </div>
+      ${st.you.is_host ? '' : '<p class="muted">방장이 다시 시작할 수 있어요.</p>'}
+    </div></div>`;
+  }
+  const checkNote = (gs.in_check && !gs.finished) ? '<div class="chess-check-note">⚔️ 체크! 킹이 공격받고 있어요.</div>' : '';
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen chess">
+    ${turnChip}
+    <div class="chess-bars">
+      ${chessCapRow(gs.captured.w, 'white', '잡은 백')}
+      ${chessCapRow(gs.captured.b, 'black', '잡은 흑')}
+    </div>
+    ${checkNote}
+    <div class="chess-board">${cells}</div>
+    ${promoBar}
+    ${isMyTurn && !promo ? '<div class="turn-notice you">내 말을 누르면 갈 수 있는 칸이 점으로 보여요.</div>' : ''}
+    ${histHTML}
+    ${logFeed(gs.log, 4)}
+    ${modal}
+  </section>`;
+}
+
+/* ==========================================================================
+   끝말잇기 화면
+   ========================================================================== */
+function viewWordchain(gs, st) {
+  const ui = App.ui;
+  const isMyTurn = gs.turn.is_you && !gs.finished;
+  const left = Math.max(0, (ui.wcDeadline - Date.now()) / 1000);
+  const timeLimit = gs.turn.time_limit || 20;
+  const pct = clamp((left / timeLimit) * 100, 0, 100);
+  const players = gs.players.map((p) => {
+    const hearts = Array.from({ length: p.lives }, (_, i) => `<span class="wc-heart ${i < p.hearts ? 'on' : ''}">${i < p.hearts ? '❤️' : '🤍'}</span>`).join('');
+    return `<div class="wc-player ${p.is_you ? 'you' : ''} ${p.is_turn ? 'turn' : ''} ${p.alive ? '' : 'dead'}">
+      <div class="wc-pname">${p.is_turn ? '👉 ' : ''}${esc(p.name)}${p.is_you ? ' (나)' : ''}</div>
+      <div class="wc-hearts">${hearts}</div>
+    </div>`;
+  }).join('');
+  const visChain = (gs.chain || []).slice(-8);
+  const chainHTML = visChain.length ? visChain.map((c, i) => {
+    const last = i === visChain.length - 1;
+    return `<span class="wc-word ${last ? 'last' : ''} ${c.is_you ? 'you' : ''}">${esc(c.word)}<small>${esc(c.name)}</small></span>`;
+  }).join('') : `<span class="wc-word last">${esc(gs.starter)}<small>시작 단어</small></span>`;
+  const hints = (gs.hints || []).length ? `<div class="wc-hints">
+      <div class="wc-hints-title">💡 힌트 (눌러서 입력)</div>
+      <div class="row wrap">${gs.hints.map((w) => `<button class="wc-hint" data-act="wc-use-hint" data-word="${esc(w)}">${esc(w)}</button>`).join('')}</div>
+    </div>` : '';
+  const turnChip = `<div class="turn-banner ${isMyTurn ? 'mine' : ''}">
+      ${isMyTurn ? '내 차례! 단어를 말해요' : esc(gs.turn.name) + ' 차례'}
+    </div>`;
+  const timer = `<div class="wc-timer">
+      <div class="wc-timer-bar"><div id="wc-time-fill" class="wc-time-fill" style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="wc-timer-num" id="wc-time">${left.toFixed(1)}초</div>
+    </div>`;
+  const req = `<div class="card wc-req-card">
+      <div class="wc-req-label">이어 말할 글자</div>
+      <div class="wc-req-syl">${esc(gs.required_raw)}</div>
+      ${gs.required !== gs.required_raw ? `<div class="wc-dueum">두음법칙 OK — 「${esc(gs.required)}」도 「${esc(gs.required_raw)}」도 돼요</div>` : ''}
+    </div>`;
+  const form = `<form class="wc-form" data-form="wc" autocomplete="off">
+      <input id="wc-input" class="input grow" data-bind="wcText" maxlength="20"
+             placeholder="${isMyTurn ? '「' + esc(gs.required_raw) + '」로 시작하는 단어!' : '다른 사람 차례예요…'}"
+             value="${esc(ui.wcText)}" ${isMyTurn ? '' : 'disabled'} enterkeyhint="send">
+      <button class="btn btn-primary" type="submit" ${isMyTurn ? '' : 'disabled'}>말하기</button>
+    </form>`;
+  const hintBtn = (gs.can_hint && !gs.finished) ? `<button class="btn btn-gold btn-sm" data-act="wc-hint">💡 힌트 보기</button>` : '';
+  let modal = '';
+  if (gs.finished) {
+    const iWin = gs.winner && gs.players.some((p) => p.is_you && p.id === gs.winner);
+    modal = `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">${gs.draw ? '🤝' : (iWin ? '🏆' : '🔗')}</div>
+      <h2>${gs.draw ? '무승부!' : (iWin ? '내가 이겼다!' : esc(gs.winner_name) + ' 승리!')}</h2>
+      <p class="sub">${gs.draw ? '모두 탈락했어요.' : '끝까지 남았어요!'}</p>
+      <div class="row" style="margin-top:14px; justify-content:center">
+        ${st.you.is_host ? '<button class="btn btn-primary btn-lg grow" data-act="restart">다시 하기 🔁</button>' : ''}
+        ${st.you.is_host ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+      </div>
+      ${st.you.is_host ? '' : '<p class="muted">방장이 다시 시작할 수 있어요.</p>'}
+    </div></div>`;
+  }
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen wordchain">
+    ${turnChip}
+    ${timer}
+    <div class="wc-players">${players}</div>
+    ${req}
+    <div class="card wc-chain-card">
+      <div class="section-title" style="margin-top:0">지금까지 말한 단어</div>
+      <div class="wc-chain">${chainHTML}</div>
+    </div>
+    ${isMyTurn ? form : `<div class="turn-notice">${esc(gs.turn.name)}님이 단어를 고르는 중…</div>`}
+    <div class="row" style="margin-bottom:8px">${hintBtn}</div>
+    ${hints}
+    ${logFeed(gs.log, 4)}
+    ${modal}
+  </section>`;
+}
+
+/* ==========================================================================
+   사다리타기 화면
+   ========================================================================== */
+const PLAYER_COLORS = ['#2E8B74', '#E05A47', '#3B6FB6', '#D99B26', '#8E5BB8', '#C2456A', '#5C8A4A', '#3A7A8C', '#B8650F', '#6E4526'];
+
+function ladderSVG(gs) {
+  const cols = gs.cols || 2;
+  const rows = gs.rows || 10;
+  const W = Math.max(380, cols * 88 + 40);
+  const rowGap = 48;
+  const topY = 78;
+  const bottomY = topY + rows * rowGap;
+  const H = bottomY + 96;
+  const colX = (i) => 20 + (W - 40) * (i + 0.5) / cols;
+  const rowY = (r) => topY + r * rowGap;
+  let s = `<svg class="ladder-board" viewBox="0 0 ${W} ${H}" role="img" aria-label="사다리타기 판">`;
+  s += `<rect class="ladder-bg" x="0" y="0" width="${W}" height="${H}" rx="20"/>`;
+  for (let i = 0; i < cols; i++) {
+    s += `<line class="ladder-vline" x1="${colX(i).toFixed(1)}" y1="${topY - 14}" x2="${colX(i).toFixed(1)}" y2="${bottomY + 14}"/>`;
+  }
+  (gs.rungs || []).forEach((row, r) => {
+    row.forEach((c) => {
+      const y = (rowY(r) + rowGap / 2).toFixed(1);
+      s += `<line class="ladder-rung" x1="${colX(c).toFixed(1)}" y1="${y}" x2="${colX(c + 1).toFixed(1)}" y2="${y}"/>`;
+    });
+  });
+  (gs.players || []).forEach((p, i) => {
+    const x = colX(i);
+    const col = PLAYER_COLORS[i % PLAYER_COLORS.length];
+    const nm = String(p.name || '');
+    const fs = nm.length > 6 ? 10 : (nm.length > 4 ? 12 : 15);
+    s += `<rect class="ladder-top-chip ${p.revealed ? 'on' : ''}" x="${(x - 42).toFixed(1)}" y="14" width="84" height="44" rx="14" fill="${col}"/>`;
+    s += `<text class="ladder-top-name" x="${x.toFixed(1)}" y="42" text-anchor="middle" font-size="${fs}">${esc(nm)}</text>`;
+  });
+  (gs.prizes || []).forEach((pr, i) => {
+    const x = colX(i);
+    const txt = [...String(pr || '')].length > 6 ? [...String(pr || '')].slice(0, 6).join('') + '…' : String(pr || '');
+    s += `<rect class="ladder-bottom-chip" x="${(x - 42).toFixed(1)}" y="${(bottomY + 24).toFixed(1)}" width="84" height="44" rx="14"/>`;
+    s += `<text class="ladder-bottom-name" x="${x.toFixed(1)}" y="${(bottomY + 52).toFixed(1)}" text-anchor="middle">${esc(txt)}</text>`;
+  });
+  (gs.players || []).forEach((p, i) => {
+    const path = gs.paths ? gs.paths[p.id] : null;
+    if (!path || !path.length) return;
+    const pts = path.map(([c, y]) => `${colX(c).toFixed(1)},${(topY + Number(y) * rowGap).toFixed(1)}`).join(' ');
+    const col = PLAYER_COLORS[i % PLAYER_COLORS.length];
+    s += `<polyline class="ladder-path" pathLength="1" points="${pts}" fill="none" stroke="${col}"/>`;
+  });
+  s += `</svg>`;
+  return s;
+}
+
+function viewLadder(gs, st) {
+  const ui = App.ui;
+  const isHost = gs.is_host;
+  const myTop = gs.you ? gs.you.top_index : -1;
+  const canEdit = gs.can_edit && isHost;
+  let editor = '';
+  if (canEdit) {
+    const draft = ui.ladderDraft || gs.prizes;
+    editor = `<form class="card ladder-editor" data-form="ladder-prizes" autocomplete="off">
+      <div class="section-title" style="margin-top:0">🎁 결과 칸 편집 (방장)</div>
+      ${gs.prizes.map((pr, i) => `<div class="ladder-edit-row">
+          <span class="ladder-edit-idx">아래 칸 ${i + 1}</span>
+          <input id="lp-${i}" class="input grow ladder-prize-input" data-lp="${i}" maxlength="20" value="${esc(draft[i] != null ? draft[i] : pr)}">
+        </div>`).join('')}
+      <button class="btn btn-jade btn-block" type="submit" style="margin-top:8px">결과 저장하기</button>
+      <div class="muted center" style="margin-top:6px">예: 커피 쏘기 / 설거지 / 면제 / 용돈!</div>
+    </form>`;
+  }
+  let controls = '';
+  if (!gs.finished) {
+    if (gs.you && !gs.you.revealed) {
+      controls += `<button class="btn btn-primary btn-xl btn-block" data-act="ladder-reveal">🪜 내 사다리 타기 — 결과 보기</button>`;
+    } else if (gs.you && gs.you.revealed) {
+      controls += `<div class="turn-notice you">내 결과: <b>${esc(gs.you.result || '')}</b></div>`;
+    }
+    if (isHost) {
+      controls += `<div class="row" style="margin-top:8px">
+        <button class="btn btn-ghost grow" data-act="ladder-reveal-all">모두 공개</button>
+        <button class="btn btn-ghost grow" data-act="ladder-reshuffle">다시 섞기 🔀</button>
+      </div>`;
+    }
+  }
+  const list = gs.players.map((p, i) => `<div class="ladder-row ${p.is_you ? 'you' : ''} ${p.revealed ? 'on' : ''}">
+      <span class="ld-dot" style="background:${PLAYER_COLORS[i % PLAYER_COLORS.length]}"></span>
+      <span class="ld-name">${esc(p.name)}${p.is_you ? ' (나)' : ''}</span>
+      <span class="ld-res ${p.revealed ? 'on' : ''}">${p.revealed ? esc(p.result || '') : '🙈 아직'}</span>
+    </div>`).join('');
+  let modal = '';
+  if (gs.finished) {
+    modal = `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">🪜</div>
+      <h2>사다리 결과!</h2>
+      <div class="res-list">
+        ${gs.players.map((p) => `<div class="res-line"><span>${esc(p.name)}${p.is_you ? ' (나)' : ''}</span><b>${esc(p.result || '')}</b></div>`).join('')}
+      </div>
+      <div class="row" style="margin-top:8px; justify-content:center">
+        ${isHost ? '<button class="btn btn-gold btn-lg grow" data-act="ladder-reshuffle">다시 섞기 🔀</button>' : ''}
+        ${isHost ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+      </div>
+      ${isHost ? '' : '<p class="muted">방장이 다시 섞을 수 있어요.</p>'}
+    </div></div>`;
+  }
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen ladder">
+    <div class="turn-banner ${gs.you && gs.you.revealed ? 'mine' : ''}">🪜 ${esc(gs.players.length)}명 · ${gs.rows}줄 사다리</div>
+    <div class="board-wrap ladder-wrap">${ladderSVG(gs)}</div>
+    ${controls}
+    ${editor}
+    <div class="section-title">결과 현황</div>
+    <div class="card ladder-list">${list}</div>
+    ${logFeed(gs.log, 4)}
+    ${modal}
+  </section>`;
+}
+
+/* ==========================================================================
+   빙고 화면
+   ========================================================================== */
+function viewBingo(gs, st) {
+  const isMyTurn = gs.turn.is_you && !gs.finished;
+  const card = gs.your_card || [];
+  const detail = gs.your_detail || { cells: [], rows: [], cols: [], diags: [] };
+  const cellSet = {};
+  (detail.cells || []).forEach((i) => { cellSet[i] = true; });
+  const calledSet = {};
+  (gs.called || []).forEach((n) => { calledSet[n] = true; });
+  const cardHTML = card.map((n, i) => {
+    const marked = !!calledSet[n];
+    const inLine = !!cellSet[i];
+    return `<div class="bingo-cell ${marked ? 'marked' : ''} ${inLine ? 'line' : ''}">${n}${marked ? '<span class="bingo-stamp">✓</span>' : ''}</div>`;
+  }).join('');
+  const numHTML = Array.from({ length: 25 }, (_, i) => {
+    const n = i + 1;
+    const called = !!calledSet[n];
+    const last = gs.last_called && gs.last_called.n === n;
+    const canTap = isMyTurn && !called && !gs.finished;
+    return `<button class="bingo-num ${called ? 'called' : ''} ${last ? 'last' : ''}" data-act="${canTap ? 'bingo-call' : 'noop'}" data-n="${n}" ${canTap ? '' : 'disabled'}>${n}</button>`;
+  }).join('');
+  const players = gs.players.map((p) => `<span class="player-chip ${p.is_you ? 'you' : ''} ${p.is_turn ? 'turn' : ''}">
+      ${esc(p.name)}${p.is_you ? ' (나)' : ''} · 🎯 ${p.lines}/${gs.target_lines}</span>`).join('');
+  const turnChip = `<div class="turn-banner ${isMyTurn ? 'mine' : ''}">
+      ${isMyTurn ? '내 차례! 숫자를 하나 불러요' : esc(gs.turn.name) + ' 차례'}
+    </div>`;
+  const lastCall = gs.last_called ? `<div class="bingo-last">📣 <b>${esc(gs.last_called.by_name)}</b> → <b>${gs.last_called.n}</b></div>` : '<div class="muted center">아직 불린 숫자가 없어요</div>';
+  let modal = '';
+  if (gs.finished) {
+    const iWin = (gs.winners || []).some((q) => (gs.players || []).some((p) => p.is_you && p.id === q));
+    modal = `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">${iWin ? '🏆' : '🎯'}</div>
+      <h2>${gs.winner_names.length > 1 ? '공동 우승! ' : ''}${esc(gs.winner_names.join(', '))} 승리!</h2>
+      <p class="sub">${gs.target_lines}줄 빙고 완성!</p>
+      <div class="row" style="margin-top:14px; justify-content:center">
+        ${st.you.is_host ? '<button class="btn btn-primary btn-lg grow" data-act="restart">다시 하기 🔁</button>' : ''}
+        ${st.you.is_host ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+      </div>
+      ${st.you.is_host ? '' : '<p class="muted">방장이 다시 시작할 수 있어요.</p>'}
+    </div></div>`;
+  }
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen bingo">
+    ${turnChip}
+    <div class="player-strip">${players}</div>
+    ${lastCall}
+    <div class="sub-label">🎯 내 빙고 판 — ${gs.your_lines}/${gs.target_lines}줄</div>
+    <div class="bingo-card">${cardHTML}</div>
+    <div class="sub-label">🔢 숫자 부르기 ${isMyTurn ? '— 네 칸을 눌러요' : '— 차례를 기다려요'}</div>
+    <div class="bingo-numbers">${numHTML}</div>
+    ${logFeed(gs.log, 4)}
+    ${modal}
+  </section>`;
+}
+
+/* ==========================================================================
    렌더링
    ========================================================================== */
 let _renderScheduled = false;
@@ -1444,6 +2164,7 @@ function render() {
 function doRender() {
   const root = $('#app');
   if (!root) return;
+  if (App.ui.alkDrag) return;   // 알까기 조준 드래그 중에는 다시 그리지 않는다
   const active = document.activeElement;
   const focusId = (active && active.id) ? active.id : null;
   let selStart = null;
@@ -1460,6 +2181,10 @@ function doRender() {
   else if (App.view === 'lobby') html = viewLobby();
   else html = viewGame();
   root.innerHTML = html;
+
+  if (App.view === 'game' && App.state && App.state.state && App.state.state.game === 'alkkagi') {
+    maybeStartAlkAnim(App.state.state);
+  }
 
   if (focusId) {
     const el = document.getElementById(focusId);
@@ -1704,6 +2429,139 @@ const Actions = {
   async 'matgo-go'() { SoundManager.sfx.click(); await act('go'); },
   async 'matgo-stop'() { SoundManager.sfx.click(); await act('stop'); },
   async 'matgo-next'() { SoundManager.sfx.click(); await act('next_round'); },
+
+  /* ---------------- 오목 ---------------- */
+  'omok-cell'(el) {
+    const st = App.state;
+    const gs = st && st.state;
+    if (!gs || !gs.can_place) return;
+    const r = Number(el.dataset.r), c = Number(el.dataset.c);
+    const sel = App.ui.omokSel;
+    if (sel && sel.r === r && sel.c === c) {
+      App.ui.omokSel = null;
+      SoundManager.sfx.click();
+      act('place', { row: r, col: c });
+      render();
+      return;
+    }
+    App.ui.omokSel = { r, c };
+    SoundManager.sfx.click();
+    render();
+  },
+
+  async 'omok-confirm'() {
+    const sel = App.ui.omokSel;
+    if (!sel) return;
+    App.ui.omokSel = null;
+    SoundManager.sfx.click();
+    await act('place', { row: sel.r, col: sel.c });
+    render();
+  },
+
+  'omok-cancel'() {
+    App.ui.omokSel = null;
+    SoundManager.sfx.click();
+    render();
+  },
+
+  /* ---------------- 체스 ---------------- */
+  'chess-cell'(el) {
+    const st = App.state;
+    const gs = st && st.state;
+    if (!gs || gs.finished || !gs.turn.is_you) return;
+    const r = Number(el.dataset.r), c = Number(el.dataset.c);
+    const piece = gs.board[r] ? gs.board[r][c] : null;
+    const sel = App.ui.chessSel;
+    if (sel && sel[0] === r && sel[1] === c) {
+      App.ui.chessSel = null;
+      App.ui.chessPromo = null;
+      SoundManager.sfx.click();
+      render();
+      return;
+    }
+    if (piece && piece[0] === gs.your_color) {
+      App.ui.chessSel = [r, c];
+      App.ui.chessPromo = null;
+      SoundManager.sfx.click();
+      render();
+      return;
+    }
+    if (!sel) return;
+    const cands = (gs.legal_moves || []).filter((m) => m.from[0] === sel[0] && m.from[1] === sel[1] && m.to[0] === r && m.to[1] === c);
+    if (!cands.length) {
+      if (!piece) { App.ui.chessSel = null; render(); }
+      return;
+    }
+    if (cands[0].promotion) {
+      App.ui.chessPromo = { from: sel, to: [r, c] };
+      SoundManager.sfx.click();
+      render();
+      return;
+    }
+    App.ui.chessSel = null;
+    App.ui.chessPromo = null;
+    SoundManager.sfx.click();
+    act('move', { from: sel, to: [r, c] });
+    render();
+  },
+
+  async 'chess-promo'(el) {
+    const p = App.ui.chessPromo;
+    if (!p) return;
+    const promo = el.dataset.promo;
+    App.ui.chessPromo = null;
+    App.ui.chessSel = null;
+    SoundManager.sfx.click();
+    await act('move', { from: p.from, to: p.to, promo });
+    render();
+  },
+
+  'chess-promo-cancel'() {
+    App.ui.chessPromo = null;
+    SoundManager.sfx.click();
+    render();
+  },
+
+  /* ---------------- 끝말잇기 ---------------- */
+  async 'wc-hint'() {
+    SoundManager.sfx.pop();
+    await act('hint');
+  },
+
+  'wc-use-hint'(el) {
+    App.ui.wcText = el.dataset.word || '';
+    SoundManager.sfx.click();
+    render();
+    setTimeout(() => {
+      const inp = document.getElementById('wc-input');
+      if (inp && inp.focus) { try { inp.focus(); } catch (e) { /* noop */ } }
+    }, 30);
+  },
+
+  /* ---------------- 사다리타기 ---------------- */
+  async 'ladder-reveal'() {
+    SoundManager.sfx.click();
+    await act('reveal');
+  },
+
+  async 'ladder-reveal-all'() {
+    SoundManager.sfx.click();
+    await act('reveal_all');
+  },
+
+  async 'ladder-reshuffle'() {
+    App.ui.ladderDraft = null;
+    SoundManager.sfx.shuffle();
+    await act('reshuffle');
+  },
+
+  /* ---------------- 빙고 ---------------- */
+  async 'bingo-call'(el) {
+    const gs = App.state && App.state.state;
+    if (!gs || !gs.can_call) return;
+    SoundManager.sfx.click();
+    await act('call', { number: Number(el.dataset.n) });
+  },
 };
 
 async function submitGuess() {
@@ -1711,6 +2569,22 @@ async function submitGuess() {
   if (!text) return;
   App.ui.guessText = '';
   await act('submit_guess', { text });
+  render();
+}
+
+async function submitWord() {
+  const text = String(App.ui.wcText || '').trim();
+  if (!text) return;
+  const d = await act('submit', { word: text });
+  if (d) App.ui.wcText = '';
+  render();
+}
+
+async function submitLadderPrizes() {
+  const inputs = $$('.ladder-prize-input');
+  const prizes = inputs.map((el) => el.value);
+  const d = await act('set_prizes', { prizes });
+  if (d) App.ui.ladderDraft = null;
   render();
 }
 
@@ -1737,11 +2611,19 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('input', (e) => {
   const el = e.target.closest('[data-bind]');
-  if (!el) return;
-  const key = el.dataset.bind;
-  App.ui[key] = el.value;
-  if (key === 'code') App.ui.code = el.value.toUpperCase();
-  if (key === 'name') Store.set('fgh:name', el.value);
+  if (el) {
+    const key = el.dataset.bind;
+    App.ui[key] = el.value;
+    if (key === 'code') App.ui.code = el.value.toUpperCase();
+    if (key === 'name') Store.set('fgh:name', el.value);
+  }
+  const lp = e.target.closest('[data-lp]');
+  if (lp) {
+    const gs = App.state && App.state.state;
+    const arr = (App.ui.ladderDraft || (gs && gs.prizes) || []).slice();
+    arr[Number(lp.dataset.lp)] = lp.value;
+    App.ui.ladderDraft = arr;
+  }
 });
 
 document.addEventListener('submit', (e) => {
@@ -1749,7 +2631,170 @@ document.addEventListener('submit', (e) => {
   if (!form) return;
   e.preventDefault();
   if (form.dataset.form === 'guess') submitGuess();
+  else if (form.dataset.form === 'wc') submitWord();
+  else if (form.dataset.form === 'ladder-prizes') submitLadderPrizes();
 });
+
+/* 알까기 조준 드래그(터치·마우스 공통) + 서버 스냅샷 재생 */
+function alkBoardPoint(svg, clientX, clientY) {
+  const r = svg.getBoundingClientRect();
+  const W = alkBoardW();
+  return {
+    x: ((clientX - r.left) / Math.max(1, r.width)) * W,
+    y: ((clientY - r.top) / Math.max(1, r.height)) * W,
+  };
+}
+
+function alkDragUpdate(p) {
+  const d = App.ui.alkDrag;
+  if (!d) return;
+  d.cx = p.x;
+  d.cy = p.y;
+  const dx = d.sx - d.cx;
+  const dy = d.sy - d.cy;
+  const len = Math.hypot(dx, dy) || 1;
+  const power = clamp(len / 320, 0, 1);
+  const ux = dx / len;
+  const uy = dy / len;
+  const L = 50 + 280 * power;
+  const set = (id, attrs) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    Object.keys(attrs).forEach((k) => el.setAttribute(k, attrs[k]));
+  };
+  const aim = document.getElementById('alk-aim');
+  if (aim) aim.style.display = len > 12 ? '' : 'none';
+  set('alk-pull-line', { x1: d.sx, y1: d.sy, x2: d.cx.toFixed(1), y2: d.cy.toFixed(1) });
+  set('alk-aim-line', { x1: d.sx, y1: d.sy, x2: (d.sx + ux * L).toFixed(1), y2: (d.sy + uy * L).toFixed(1) });
+  set('alk-aim-tip', { cx: (d.sx + ux * L).toFixed(1), cy: (d.sy + uy * L).toFixed(1) });
+  set('alk-pull-ring', { cx: d.cx.toFixed(1), cy: d.cy.toFixed(1) });
+  const fill = document.getElementById('alk-power-fill');
+  if (fill) fill.style.width = (power * 100).toFixed(0) + '%';
+}
+
+document.addEventListener('pointerdown', (e) => {
+  const st = App.state;
+  const gs = st && st.state;
+  if (!gs || gs.game !== 'alkkagi' || !gs.can_flick || gs.finished) return;
+  if (App.ui.alkAnim) return;
+  const t = (e.target && e.target.closest) ? e.target.closest('[data-alk-stone]') : null;
+  if (!t) return;
+  const id = t.getAttribute('data-alk-stone');
+  if (!id) return;
+  const stone = (gs.stones || []).find((s) => s.id === id);
+  if (!stone || stone.owner !== gs.your_index || !stone.alive) return;
+  const svg = t.closest('svg.alk-board');
+  if (!svg) return;
+  const p = alkBoardPoint(svg, e.clientX, e.clientY);
+  App.ui.alkDrag = { stoneId: id, sx: stone.x, sy: stone.y, cx: p.x, cy: p.y };
+  try { if (t.setPointerCapture) t.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
+  svg.classList.add('aiming');
+  if (e.preventDefault) e.preventDefault();
+  alkDragUpdate(p);
+});
+
+document.addEventListener('pointermove', (e) => {
+  if (!App.ui.alkDrag) return;
+  const svg = document.querySelector('svg.alk-board');
+  if (!svg) return;
+  alkDragUpdate(alkBoardPoint(svg, e.clientX, e.clientY));
+});
+
+document.addEventListener('pointerup', () => {
+  const d = App.ui.alkDrag;
+  if (!d) return;
+  App.ui.alkDrag = null;
+  const svg = document.querySelector('svg.alk-board');
+  if (svg) svg.classList.remove('aiming');
+  const aim = document.getElementById('alk-aim');
+  if (aim) aim.style.display = 'none';
+  const fill = document.getElementById('alk-power-fill');
+  if (fill) fill.style.width = '0%';
+  const dx = d.sx - d.cx;
+  const dy = d.sy - d.cy;
+  const len = Math.hypot(dx, dy);
+  if (len >= 70) {
+    const power = clamp(len / 320, 0, 1);
+    const k = (0.25 + 0.75 * power) * 2500 / len;
+    SoundManager.unlock();
+    act('flick', { stone_id: d.stoneId, vx: Math.round(dx * k), vy: Math.round(dy * k) });
+  }
+  render();
+});
+
+document.addEventListener('pointercancel', () => {
+  if (!App.ui.alkDrag) return;
+  App.ui.alkDrag = null;
+  const aim = document.getElementById('alk-aim');
+  if (aim) aim.style.display = 'none';
+  render();
+});
+
+function maybeStartAlkAnim(gs) {
+  if (!gs || gs.game !== 'alkkagi') return;
+  const lf = gs.last_flick;
+  if (!lf || !lf.frames || !lf.frames.length) return;
+  if (App.ui.alkSeen === lf.seq) return;
+  App.ui.alkSeen = lf.seq;
+  App.ui.alkAnim = {
+    seq: lf.seq, frames: lf.frames, events: lf.events || [], fps: lf.fps || 30,
+    t0: Date.now(), ev: 0, done: false,
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(alkAnimTick);
+}
+
+function alkAnimTick() {
+  const a = App.ui.alkAnim;
+  if (!a) return;
+  const gs = App.state && App.state.state;
+  if (!gs || gs.game !== 'alkkagi') { App.ui.alkAnim = null; return; }
+  const dur = ((a.frames.length - 1) / a.fps) || 0;
+  const t = (Date.now() - a.t0) / 1000;
+  while (a.ev < a.events.length && a.events[a.ev].t <= t) {
+    const ev = a.events[a.ev++];
+    if (ev.type === 'hit') SoundManager.sfx.woodClack();
+    else if (ev.type === 'ko') { SoundManager.sfx.pop(); toast('돌 아웃! 🥚', 'big'); }
+  }
+  const pos = alkFramePositions(gs);
+  if (pos) {
+    const els = $$('[data-alk-id]');
+    els.forEach((el) => {
+      const id = el.getAttribute('data-alk-id');
+      const idx = gs.stones.findIndex((s) => s.id === id);
+      if (idx < 0) return;
+      const p = pos[idx];
+      if (!p) { el.style.display = 'none'; return; }
+      el.style.display = '';
+      el.setAttribute('cx', Number(p[0]).toFixed(1));
+      el.setAttribute('cy', Number(p[1]).toFixed(1));
+    });
+  }
+  if (t >= dur + 0.05) {
+    a.done = true;
+    App.ui.alkAnim = null;
+    render();
+    return;
+  }
+  requestAnimationFrame(alkAnimTick);
+}
+
+function wcTickUi() {
+  if (App.view !== 'game' || !App.state || !App.state.state) return;
+  const gs = App.state.state;
+  if (gs.game !== 'wordchain' || gs.finished) return;
+  const left = Math.max(0, (App.ui.wcDeadline - Date.now()) / 1000);
+  const el = document.getElementById('wc-time');
+  const fill = document.getElementById('wc-time-fill');
+  const limit = (gs.turn && gs.turn.time_limit) || 20;
+  if (el) el.textContent = left.toFixed(1) + '초';
+  if (fill) fill.style.width = clamp((left / limit) * 100, 0, 100).toFixed(1) + '%';
+  if (left <= 0 && !App.ui.wcTimeoutAsked && Conn.code) {
+    App.ui.wcTimeoutAsked = true;
+    const code = Conn.code;
+    const token = Conn.token;
+    api('/api/rooms/' + code + '/state?token=' + encodeURIComponent(token)).then(onServerState).catch(() => {});
+  }
+}
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Enter') return;
@@ -1807,3 +2852,4 @@ async function boot() {
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
 else boot();
+if (typeof setInterval === 'function') setInterval(wcTickUi, 200);

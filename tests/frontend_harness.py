@@ -10,15 +10,26 @@ app.js를 최소 DOM 스텁 위에서 불러와
 """
 import json
 import os
+import random
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
 for cand in ("/workspace/.tmp/jsrt", os.path.join(ROOT, ".tmp", "jsrt")):
     if os.path.isdir(cand) and cand not in sys.path:
         sys.path.insert(0, cand)
 import quickjs  # noqa: E402
+
+from games.alkkagi import AlkkagiGame  # noqa: E402
+from games.bingo import BingoGame  # noqa: E402
+from games.chess import ChessGame  # noqa: E402
+from games.ladder import LadderGame  # noqa: E402
+from games.omok import OmokGame  # noqa: E402
+from games.wordchain import WordchainGame  # noqa: E402
 
 STUBS = r'''
 globalThis.window = globalThis;
@@ -238,6 +249,130 @@ def main():
     h = js("viewMatgo(App.state.state, App.state)")
     assert "나가리" in h and "undefined" not in h
     print("matgo views OK")
+
+    # ---- Wave 2: 오목 / 알까기 / 체스 / 끝말잇기 / 사다리타기 / 빙고 ----
+    P2 = [{"id": "a", "name": "수환"}, {"id": "b", "name": "나은"}]
+    P4 = [{"id": "a", "name": "수환"}, {"id": "b", "name": "윤희"},
+          {"id": "c", "name": "진우"}, {"id": "d", "name": "나은"}]
+
+    def wrap(game_id, gs, you_id="a", players=None, is_host=True):
+        pls = players or P2
+        return {
+            "ok": True, "code": "ABCD", "game": game_id, "status": "playing", "version": 9,
+            "you": {"id": you_id, "name": next(p["name"] for p in pls if p["id"] == you_id),
+                    "is_host": is_host, "token": "t"},
+            "players": [{"id": p["id"], "name": p["name"], "is_host": p["id"] == "a",
+                         "is_you": p["id"] == you_id, "online": True} for p in pls],
+            "game_info": {"id": game_id, "name": game_id, "emoji": "🎲", "min_players": 2,
+                          "max_players": 8, "description": "d", "long_description": "",
+                          "ready": True, "options": [], "default_options": {}},
+            "catalog": [], "options": {}, "state": gs, "reaction": None, "server_time": 1,
+        }
+
+    def render_game(d, setup=""):
+        setj(d)
+        ctx.eval("App.state = __parse(); App.view = 'game'; " + setup)
+        out = js("viewGame()")
+        assert "<section" in out, out[:200]
+        assert "undefined" not in out, out[max(0, out.find("undefined") - 120): out.find("undefined") + 80]
+        assert "NaN" not in out, out[max(0, out.find("NaN") - 120): out.find("NaN") + 80]
+        return out
+
+    # 오목 (진행 중 선택 확인 + 종료)
+    og = OmokGame(P2, {})
+    og.apply("a", "place", {"row": 7, "col": 7})
+    og.apply("b", "place", {"row": 7, "col": 8})
+    h = render_game(wrap("omok", og.serialize_for("a")), "App.ui.omokSel = null;")
+    assert "omok-board" in h and "omok-stone" in h and "omok-cell" in h
+    h = render_game(wrap("omok", og.serialize_for("a")), "App.ui.omokSel = {r: 7, c: 6};")
+    assert "omok-confirm-ring" in h and "여기에 놓기" in h
+    og2 = OmokGame(P2, {})
+    for i in range(4):
+        og2.apply("a", "place", {"row": 3, "col": i})
+        og2.apply("b", "place", {"row": 10, "col": i})
+    og2.apply("a", "place", {"row": 3, "col": 4})
+    h = render_game(wrap("omok", og2.serialize_for("a")), "App.ui.omokSel = null;")
+    assert "modal-backdrop" in h and "다시 하기" in h and "omok-stone black win" in h
+    print("omok views OK")
+
+    # 알까기 (초기 + 튕긴 직후 애니메이션 상태 + 종료)
+    ag = AlkkagiGame(P2, {})
+    h = render_game(wrap("alkkagi", ag.serialize_for("a")))
+    assert "alk-board" in h and "alk-stone" in h and "can-flick" in h and "alk-aim" in h
+    ok, err = ag.apply("a", "flick", {"stone_id": "b0", "vx": 0, "vy": -2400})
+    assert ok, err
+    h = render_game(wrap("alkkagi", ag.serialize_for("b")))
+    assert "alk-board" in h and "alk-stone" in h
+    ag2 = AlkkagiGame(P2, {})
+    ag2.stones = [s for s in ag2.stones if s["id"] in ("b0", "w0")]
+    for s in ag2.stones:
+        if s["id"] == "b0":
+            s["x"], s["y"] = 500.0, 620.0
+        else:
+            s["x"], s["y"] = 500.0, 300.0
+    ok, err = ag2.apply("a", "flick", {"stone_id": "b0", "vx": 0, "vy": -2500})
+    assert ok and ag2.finished and ag2.winner == "a", (ok, err, ag2.finished, ag2.winner)
+    h = render_game(wrap("alkkagi", ag2.serialize_for("a")))
+    assert "modal-backdrop" in h and "내가 이겼다" in h
+    print("alkkagi views OK")
+
+    # 체스 (선택 → 합법 수 점, 종료)
+    cg = ChessGame(P2, {})
+    cg.apply("a", "move", {"from": "e2", "to": "e4"})
+    cg.apply("b", "move", {"from": "e7", "to": "e5"})
+    h = render_game(wrap("chess", cg.serialize_for("a")), "App.ui.chessSel = [7, 1];")
+    assert "chess-board" in h and "chess-piece" in h and "chess-dest" in h
+    h = render_game(wrap("chess", cg.serialize_for("a")), "App.ui.chessSel = null; App.ui.chessPromo = {from:[4,4], to:[3,4]};")
+    assert "chess-promo" in h and "승격" in h and "♛ 퀸" in h
+    cg2 = ChessGame(P2, {})
+    for pid, f, t in (("a", "f2", "f3"), ("b", "e7", "e5"), ("a", "g2", "g4"), ("b", "d8", "h4")):
+        assert cg2.apply(pid, "move", {"from": f, "to": t})[0]
+    h = render_game(wrap("chess", cg2.serialize_for("a")), "App.ui.chessSel = null; App.ui.chessPromo = null;")
+    assert "modal-backdrop" in h and "체크메이트" in h and "다시 하기" in h
+    print("chess views OK")
+
+    # 끝말잇기 (힌트 포함 진행 중 + 종료)
+    wc = WordchainGame(P2, {"time_limit": 20, "lives": 3}, rng=random.Random(1))
+    assert wc.apply("a", "hint")[0]
+    wc_state = wc.serialize_for("a")
+    h = render_game(wrap("wordchain", wc_state))
+    assert "wc-form" in h and "wc-hint" in h and "wc-timer" in h and "wc-req-syl" in h
+    assert wc_state["hints"][0] in h
+    wc2 = WordchainGame(P2, {"time_limit": 15, "lives": 1}, rng=random.Random(2))
+    now = wc2.turn_started_at + 16
+    wc2.tick(now=now)
+    wc2.tick(now=now + 16)
+    assert wc2.finished
+    h = render_game(wrap("wordchain", wc2.serialize_for("a")))
+    assert "modal-backdrop" in h and "다시 하기" in h
+    print("wordchain views OK")
+
+    # 사다리타기 (편집 + 공개 경로 + 종료)
+    lg = LadderGame(P4, {"rows": 10}, host_id="a", rng=random.Random(5))
+    h = render_game(wrap("ladder", lg.serialize_for("a"), players=P4))
+    assert "ladder-board" in h and "ladder-rung" in h and "결과 저장하기" in h and "ladder-prize-input" in h
+    assert lg.apply("a", "reveal")[0]
+    h = render_game(wrap("ladder", lg.serialize_for("b"), you_id="b", players=P4, is_host=False))
+    assert "ladder-path" in h and "ladder-bottom-chip" in h
+    assert lg.apply("a", "reveal_all")[0]
+    h = render_game(wrap("ladder", lg.serialize_for("a"), players=P4))
+    assert "modal-backdrop" in h and "다시 섞기" in h
+    print("ladder views OK")
+
+    # 빙고 (진행 중 + 종료)
+    bg = BingoGame(P2, {"lines": 3}, rng=random.Random(3))
+    for n in bg.cards["a"][:7]:
+        assert bg.call(bg.turn_pid, n)[0]
+    h = render_game(wrap("bingo", bg.serialize_for("a")))
+    assert "bingo-card" in h and "bingo-cell" in h and "bingo-num" in h and "bingo-last" in h
+    for n in bg.cards["a"][7:15]:
+        if n not in bg.called_set:
+            assert bg.call(bg.turn_pid, n)[0]
+    assert bg.finished and bg.winners == ["a"]
+    h = render_game(wrap("bingo", bg.serialize_for("b"), you_id="b", is_host=False))
+    assert "modal-backdrop" in h and "승리" in h
+    print("bingo views OK")
+
     print("ALL FRONTEND HARNESS CHECKS PASSED")
 
 
