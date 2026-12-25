@@ -14,6 +14,7 @@
 from .yut import YutGame
 from .chosung import ChosungGame
 from .matgo import MatgoGame
+from .gostop import GostopGame
 from .omok import OmokGame
 from .alkkagi import AlkkagiGame
 from .chess import ChessGame
@@ -81,6 +82,20 @@ GAMES = {
                             "뻑·쪽·따닥·쓸, 국진 쌍피 전환, 고/스톱과 박 배수까지 정통 규칙 그대로.",
         "ready": True,
         "engine_cls": MatgoGame,
+        "default_options": {},
+        "options": [],
+    },
+    "gostop": {
+        "id": "gostop",
+        "name": "고스톱",
+        "emoji": "🀄",
+        "min_players": 3,
+        "max_players": 3,
+        "description": "3인 화투 고스톱 · 3점부터 고/스톱 · 뻑·따닥·쪽·쓸 피 뺏기",
+        "long_description": "각자 7장, 바닥 6장, 더미 21장. 3명이 반시계 방향으로 손패 1장, 더미 1장을 번갈아 먹어요. "
+                            "3점부터 고/스톱, 뻑·따닥·쪽·쓸은 상대 두 명에게서 피를 1장씩 뺏고, 피박은 5장 이하 기준이에요.",
+        "ready": True,
+        "engine_cls": GostopGame,
         "default_options": {},
         "options": [],
     },

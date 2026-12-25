@@ -27,6 +27,7 @@ import quickjs  # noqa: E402
 from games.alkkagi import AlkkagiGame  # noqa: E402
 from games.bingo import BingoGame  # noqa: E402
 from games.chess import ChessGame  # noqa: E402
+from games.gostop import GostopGame  # noqa: E402
 from games.ladder import LadderGame  # noqa: E402
 from games.omok import OmokGame  # noqa: E402
 from games.wordchain import WordchainGame  # noqa: E402
@@ -372,6 +373,48 @@ def main():
     h = render_game(wrap("bingo", bg.serialize_for("b"), you_id="b", is_host=False))
     assert "modal-backdrop" in h and "승리" in h
     print("bingo views OK")
+
+    # 고스톱 3인 (남의 차례 대기 화면 + 본인 차례 + 고/스톱 결정 + 결과 모달)
+    P3 = [{"id": "a", "name": "수환"}, {"id": "b", "name": "나은"}, {"id": "c", "name": "진우"}]
+    gg = GostopGame(P3, rng=random.Random(9))
+    h = render_game(wrap("gostop", gg.serialize_for("b"), you_id="b", players=P3, is_host=False),
+                    "App.ui.selCard = null;")
+    assert "gostop-opps" in h and h.count('class="mseat ') == 3, h[:200]
+    assert "turn-notice" in h and "차례" in h and "hand-row" in h and "floor-row" in h
+    h = render_game(wrap("gostop", gg.serialize_for("a"), you_id="a", players=P3),
+                    "App.ui.selCard = null;")
+    assert "gostop-opps" in h and "hand-row" in h and "floor-row" in h and "3</b>점부터" in h
+    assert "내 차례" in h and "action-bar" not in h
+    hand_id = gg.serialize_for("a")["your_hand"][0]["id"]
+    h = render_game(wrap("gostop", gg.serialize_for("a"), you_id="a", players=P3),
+                    "App.ui.selCard = " + json.dumps(hand_id) + ";")
+    assert "action-bar" in h and "ab-buttons" in h and "matgo-play" in h
+    gd = GostopGame(P3, rng=random.Random(9))
+    gd.captured["a"] = ["1-1", "2-1", "3-1"]
+    gd.phase = "await_decision"
+    gd.turn = 0
+    h = render_game(wrap("gostop", gd.serialize_for("a"), you_id="a", players=P3),
+                    "App.ui.selCard = null;")
+    assert "decision-bar" in h and "고!" in h and "스톱" in h and "3점으로 이기기" in h
+    gf = GostopGame(P3, rng=random.Random(9))
+    gf.captured["a"] = ["1-0", "3-0", "8-0"]
+    gf.captured["b"] = ["6-2", "6-3"]
+    gf.phase = "await_decision"
+    gf.turn = 0
+    assert gf.apply("a", "stop")[0]
+    assert gf.result and gf.result["total"] > 0
+    h = render_game(wrap("gostop", gf.serialize_for("a"), you_id="a", players=P3),
+                    "App.ui.selCard = null;")
+    assert "modal-backdrop" in h and "최종 합계" in h and "패자 지불" in h and "내가 이겼다" in h
+    h = render_game(wrap("gostop", gf.serialize_for("b"), you_id="b", players=P3, is_host=False),
+                    "App.ui.selCard = null;")
+    assert "modal-backdrop" in h and "수환 승리" in h and "다음 판" in h
+    gz = GostopGame(P3, rng=random.Random(9))
+    gz._finish_round(None, "draw")
+    h = render_game(wrap("gostop", gz.serialize_for("c"), you_id="c", players=P3, is_host=False),
+                    "App.ui.selCard = null;")
+    assert "나가리" in h and "다음 판" in h and h.count("res-line") >= 3
+    print("gostop views OK")
 
     print("ALL FRONTEND HARNESS CHECKS PASSED")
 

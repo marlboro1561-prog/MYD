@@ -1,7 +1,7 @@
 'use strict';
 /* ==========================================================================
    우리 가족 게임방 — 클라이언트 (외부 라이브러리 0개, CDN 없음)
-   · 화면: 홈 → 로비 → 게임(윷놀이 / 초성퀴즈 / 맞고)
+   · 화면: 홈 → 로비 → 게임(윷놀이 / 초성퀴즈 / 맞고·고스톱 / …)
    · 실시간: SSE(EventSource) 우선, 실패하면 자동으로 폴링 폴백
    · 사운드: Web Audio 합성 효과음 + 보이스 MP3 16개 (public/audio/*.mp3)
    ========================================================================== */
@@ -385,7 +385,7 @@ function normalizeUi() {
       const idx = lm.findIndex((m) => m.options && m.options.length);
       ui.selResult = idx >= 0 ? idx : 0;
     }
-  } else if (s.game === 'matgo') {
+  } else if (s.game === 'matgo' || s.game === 'gostop') {
     const hand = s.your_hand || [];
     if (ui.selCard && !hand.some((c) => c.id === ui.selCard)) ui.selCard = null;
     if (s.phase !== 'play' || !s.turn.is_you) { ui.selCard = null; ui.shake = false; }
@@ -517,7 +517,7 @@ const GameSounds = {
     if (!prev || !next || prev.game !== next.game) return;
     if (next.game === 'yut') return this.yut(prev, next);
     if (next.game === 'chosung') return this.chosung(prev, next);
-    if (next.game === 'matgo') return this.matgo(prev, next);
+    if (next.game === 'matgo' || next.game === 'gostop') return this.matgo(prev, next);
     if (next.game === 'omok') return this.omok(prev, next);
     if (next.game === 'alkkagi') return this.alkkagi(prev, next);
     if (next.game === 'chess') return this.chess(prev, next);
@@ -1217,6 +1217,7 @@ function viewGame() {
   if (gs.game === 'yut') return viewYut(gs, st);
   if (gs.game === 'chosung') return viewChosung(gs, st);
   if (gs.game === 'matgo') return viewMatgo(gs, st);
+  if (gs.game === 'gostop') return viewGostop(gs, st);
   if (gs.game === 'omok') return viewOmok(gs, st);
   if (gs.game === 'alkkagi') return viewAlkkagi(gs, st);
   if (gs.game === 'chess') return viewChess(gs, st);
@@ -1593,6 +1594,112 @@ function viewMatgo(gs, st) {
     </div>
     ${logFeed(gs.log, 5)}
     ${gs.phase === 'finished' ? matgoResultModal(gs) : ''}
+  </section>`;
+}
+
+/* ------------------------------------------------------------------ 3인 고스톱 화면 */
+function gostopResultModal(st) {
+  const r = st.result;
+  if (!r) return '';
+  if (!r.winner) {
+    return `<div class="modal-backdrop"><div class="modal-card">
+      <div class="modal-emoji">🌀</div><h2>나가리!</h2>
+      <p class="sub">아무도 스톱하지 못했어요.<br>다음 판 점수는 <b>×2</b>!</p>
+      <div class="res-list">
+        ${(r.breakdowns_view || []).map((b) => `<div class="res-line"><span>${esc(b.name)}${b.is_you ? ' (나)' : ''}</span><b>${b.breakdown.total}점</b></div>`).join('')}
+      </div>
+      <button class="btn btn-primary btn-lg btn-block" data-act="matgo-next">다음 판 ▶</button>
+    </div></div>`;
+  }
+  const bd = r.breakdown || { lines: [], total: 0 };
+  const isW = r.is_you_winner;
+  const losers = r.losers || [];
+  return `<div class="modal-backdrop"><div class="modal-card">
+    <div class="modal-emoji">${isW ? '🏆' : '🀄'}</div>
+    <h2>${isW ? '내가 이겼다!' : esc(r.winner_name) + ' 승리!'}</h2>
+    ${r.reason === 'auto_stop' ? '<p class="muted">마지막 차례 · 3점 이상 자동 스톱</p>' : ''}
+    <div class="res-total">${r.total}<small>점</small></div>
+    <div class="res-list">
+      ${(bd.lines || []).map((l) => `<div class="res-line"><span>${esc(l)}</span></div>`).join('')}
+      <div class="res-line"><span>기본 점수</span><b>${bd.total}점</b></div>
+      ${r.go_bonus ? `<div class="res-line"><span>고 ${r.go_count}회 보너스</span><b>+${r.go_bonus}</b></div>` : ''}
+      ${(r.multipliers || []).map((m) => `<div class="res-line mult"><span>${esc(m.label)}</span><b>×${m.factor}</b></div>`).join('')}
+      <div class="res-line sum"><span>최종 합계 (두 명 지불)</span><b>${r.total}점</b></div>
+    </div>
+    <div class="sub-label" style="text-align:left">패자 지불</div>
+    <div class="res-list">
+      ${losers.map((l) => `
+        <div class="res-line loser"><span>${esc(l.name)}${l.is_you ? ' (나)' : ''}</span><b>${l.pay}점</b></div>
+        ${(l.multipliers || []).map((m) => `<div class="res-line mult"><span>${esc(l.name)} · ${esc(m.label)}</span><b>×${m.factor}</b></div>`).join('')}
+      `).join('')}
+    </div>
+    <div class="row" style="margin-top:8px; justify-content:center">
+      <button class="btn btn-primary btn-lg grow" data-act="matgo-next">다음 판 ▶</button>
+      ${App.state.you.is_host ? '<button class="btn btn-ghost btn-lg" data-act="to-lobby">로비로</button>' : ''}
+    </div>
+  </div></div>`;
+}
+
+function viewGostop(gs, st) {
+  const ui = App.ui;
+  const seats = gs.seats || [];
+  const you = seats.find((s) => s.is_you);
+  const opps = seats.filter((s) => !s.is_you);
+  const myTurn = gs.phase === 'play' && gs.turn.is_you;
+  const hand = gs.your_hand || [];
+  const selCard = ui.selCard ? hand.find((c) => c.id === ui.selCard) : null;
+  const matches = selCard ? (gs.floor || []).filter((f) => f.month === selCard.month) : [];
+  const floorCount = {};
+  (gs.floor || []).forEach((f) => { floorCount[f.month] = (floorCount[f.month] || 0) + 1; });
+
+  const floorHTML = (gs.floor || []).length
+    ? gs.floor.map((f) => {
+      const isMatch = !!(selCard && selCard.month === f.month);
+      if (isMatch) {
+        return `<button class="hcard-btn match" data-act="matgo-play" data-card="${selCard.id}" data-target="${f.id}" aria-label="${esc(f.label)}">${hwatuSVG(f, 'md')}</button>`;
+      }
+      return `<div class="hcard-btn" aria-label="${esc(f.label)}">${hwatuSVG(f, 'md')}</div>`;
+    }).join('')
+    : '<span class="empty-floor">바닥이 비었어요!</span>';
+
+  const handHTML = hand.map((c) => {
+    const mm = floorCount[c.month] || 0;
+    const selected = ui.selCard === c.id;
+    const cls = `hcard-btn ${selected ? 'up' : ''} ${mm ? 'has-match' : ''} ${(!myTurn || gs.phase !== 'play') ? 'dim' : ''}`;
+    return `<button class="${cls}" data-act="matgo-pick" data-card="${c.id}" ${myTurn ? '' : 'disabled'} aria-label="${esc(c.label)}">${hwatuSVG(c, 'lg')}</button>`;
+  }).join('');
+
+  const extraButtons = [];
+  if (myTurn) {
+    (gs.can_bomb || []).forEach((m) => extraButtons.push(`<button class="btn btn-navy btn-sm" data-act="matgo-bomb" data-month="${m}">💣 ${m}월 폭탄!</button>`));
+    if (gs.free_flips > 0) extraButtons.push(`<button class="btn btn-ghost btn-sm" data-act="matgo-flip-only">🂠 빈 패로 뒤집기 (${gs.free_flips})</button>`);
+    if (gs.junkin_convertible) extraButtons.push(`<button class="btn btn-ghost btn-sm" data-act="matgo-junkin">국진 → 쌍피로 바꾸기</button>`);
+  }
+
+  let turnNotice = '';
+  if (gs.phase === 'play' && !myTurn) turnNotice = `<div class="turn-notice">${esc(gs.turn.name)}님 차례…</div>`;
+
+  return `
+  ${gameTopbar(gs)}
+  <section class="screen matgo gostop">
+    <div class="matgo-table">
+      <div class="gostop-opps">${opps.map((o) => matgoSeatPanel(o, gs, true)).join('')}</div>
+      <div class="matgo-center">
+        <span class="deck-pile">🂠 더미 <b>${gs.deck_count}</b>장</span>
+        <span class="round-pill">제 ${gs.round}판${gs.round_mult > 1 ? ' · ×' + gs.round_mult : ''}</span>
+        <span class="deck-pile">🎯 <b>${gs.threshold}</b>점부터</span>
+      </div>
+      <div class="floor-wrap"><div class="floor-row">${floorHTML}</div></div>
+      ${matgoDecision(gs)}
+      ${turnNotice}
+      ${myTurn ? matgoMyControls(gs, selCard, matches) : ''}
+      ${extraButtons.length ? `<div class="row wrap" style="margin-bottom:8px">${extraButtons.join('')}</div>` : ''}
+      <div class="sub-label">🖐 내 손패 (${hand.length}장) ${myTurn ? '— 낼 패를 고르세요' : ''}</div>
+      <div class="hand-row">${handHTML || '<span class="muted">손에 든 패가 없어요</span>'}</div>
+      ${matgoSeatPanel(you, gs, false)}
+    </div>
+    ${logFeed(gs.log, 5)}
+    ${gs.phase === 'finished' ? gostopResultModal(gs) : ''}
   </section>`;
 }
 

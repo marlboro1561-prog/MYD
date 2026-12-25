@@ -484,6 +484,16 @@ img, svg { display: block; }
 }
 .turn-notice.you { background: #FFF1DA; color: var(--wood-dark); }
 
+/* ---------------- gostop (3인) ---------------- */
+.gostop-opps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.gostop-opps .mseat { min-width: 0; }
+.gostop-opps .mseat-head { flex-wrap: wrap; gap: 4px 8px; }
+.gostop-opps .mseat-name { flex-wrap: wrap; gap: 4px 6px; font-size: .92rem; }
+.gostop-opps .mseat-score { font-size: 1.05rem; white-space: nowrap; }
+.gostop-opps .captured-strip { min-width: 0; }
+.gostop-opps .mini-hand { flex-wrap: nowrap; overflow-x: auto; }
+.res-line.loser { background: #FDE0DA; color: #7A2E22; font-weight: 900; }
+
 /* hwatu card svg */
 .hcard { width: 62px; height: auto; border-radius: 9px; box-shadow: 0 3px 8px rgba(0,0,0,.35); display: block; background: #FFFDF6; }
 .hcard.xs { width: 34px; border-radius: 5px; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
@@ -692,6 +702,11 @@ img, svg { display: block; }
   .chosung-tile { width: 54px; height: 72px; font-size: 1.9rem; border-radius: 14px; }
   .hcard.md { width: 52px; }
   .hcard.lg { width: 66px; }
+  .gostop-opps { gap: 4px; }
+  .gostop-opps .mseat { padding: 7px 6px; }
+  .gostop-opps .mseat-name, .gostop-opps .mseat-score { font-size: .8rem; }
+  .gostop-opps .bd-chip { font-size: .6rem; padding: 2px 5px; }
+  .gostop-opps .mini-hand { flex-wrap: wrap; }
   .brand h1 { font-size: 1.6rem; }
   .btn { padding: 10px 12px; font-size: .95rem; }
 }
